@@ -24,3 +24,4 @@ Requirements are pinned to the newest releases that still support Python 3.10,
 the version the deployed Streamlit Community Cloud app runs on. Moving the app
 to a newer Python (delete and redeploy on Community Cloud) would allow
 streamlit 1.66+, altair 6.3+, pandas 3 and numpy 2.3+.
+
