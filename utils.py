@@ -379,7 +379,7 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
     # No pan/zoom selection, so the chart never traps page scrolling.
     nearest = alt.selection_point(nearest=True, on='mouseover', fields=['Date'], empty=False)
     selectors = alt.Chart(df).mark_point().encode(
-        x='Date:T',
+        x=alt.X('Date:T', axis=None),
         opacity=alt.value(0),
         tooltip=[
             alt.Tooltip('Date:T', title='Date', format='%d %b %Y'),
@@ -388,12 +388,16 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
             alt.Tooltip('YieldPercentile:Q', title='Yield percentile', format='.0f'),
         ],
     ).add_params(nearest)
-    rules = alt.Chart(df).mark_rule(color='gray').encode(x='Date:T').transform_filter(nearest)
+    rules = alt.Chart(df).mark_rule(color='gray').encode(
+        x=alt.X('Date:T', axis=None)
+    ).transform_filter(nearest)
     layers.append(selectors)
     layers.append(rules)
 
     price_text = alt.Chart(df.tail(1)).mark_text().encode(
-        x=alt.X('Date:T', axis=alt.Axis(labels=False, ticks=False, domain=False)),
+        # axis=None, not labels=False: in a layered chart the last
+        # layer's axis wins and would hide the year labels
+        x=alt.X('Date:T', axis=None),
         y=alt.Y('Close:Q', scale=alt.Scale(zero=False)),
         text=alt.Text('Close:Q', format='$.0f')
     )
@@ -515,6 +519,12 @@ def generate_return_charts(ticker, period, index=None):
             var_name='series',
             value_name=value_name
         )
+        # Short legend labels, "Total drawdown" overflows a phone
+        melted['series'] = melted['series'].replace({
+            'Total drawdown': 'Total',
+            'Price drawdown': 'Price',
+            f'{index} drawdown': index,
+        })
         selection = alt.selection_point(fields=['series'], bind='legend')
         chart = alt.Chart(melted).mark_line().encode(
             x=alt.X('Date:T', axis=year_axis()),
@@ -527,8 +537,8 @@ def generate_return_charts(ticker, period, index=None):
                 'series:N',
                 title='',
                 scale=alt.Scale(
-                    domain=['Total', 'Price', index, 'Total drawdown', 'Price drawdown', f'{index} drawdown'],
-                    range=[BLUE, ORANGE, 'white', BLUE, ORANGE, 'white']
+                    domain=['Total', 'Price', index],
+                    range=[BLUE, ORANGE, 'white']
                 ),
                 legend=alt.Legend(orient='top', direction='horizontal')
             ),
