@@ -1,11 +1,13 @@
-# Finance tools
+# Dividend Chart
 
-A [Streamlit app](https://finance.streamlit.app/) with personal investing tools:
+Companion app to the [@DividendChart](https://x.com/DividendChart) X account,
+live at [finance.streamlit.app](https://finance.streamlit.app/).
 
-- **Dividends**: price chart with dividend yield percentile bands, yield and drawdown
-  charts for a ticker over 5 to 20 years (or max). Same chart as the
-  [@DividendChart](https://x.com/DividendChart) bot, interactive.
-- **Total Return**: price vs total return and drawdown, optionally against SPY or QQQ.
+The dividend chart is the home page: price with dividend yield percentile
+bands, yield and drawdown charts for a ticker over 5 to 20 years (or max),
+plus a Returns tab comparing total vs price return against SPY or QQQ.
+Deep links work, e.g. `?ticker=KO&period=20y`, so X and newsletter posts can
+link straight to a chart.
 
 Data comes from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance).
 
