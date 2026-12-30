@@ -1,16 +1,19 @@
 import streamlit as st
-import yfinance as yf
 import altair as alt
 import pandas as pd
-import numpy as np
 import datetime
-from utils import load_css
-st.set_page_config(layout="wide")
+from yfinance.exceptions import YFRateLimitError
+from utils import load_css, load_ticker_data, BLUE, ORANGE
+
+st.set_page_config(page_title="Total Return", layout="wide")
 load_css()
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_ticker_return(ticker, period):
-    ticker = yf.Ticker(ticker)
-    history = ticker.history(period=period, auto_adjust=False)
+    history = load_ticker_data(ticker, period)
+    if history.empty:
+        raise ValueError(f'No data for ticker {ticker}')
+    history = history.copy()
     history['CumulativeShares'] = ((history.Dividends / history.Close) + 1).cumprod()
     history['PriceReturn'] = history['Close'] / history['Close'].iloc[0] - 1
     history['TotalReturn'] = history['Adj Close'] / history['Adj Close'].iloc[0] - 1
@@ -21,7 +24,7 @@ def load_ticker_return(ticker, period):
 
 st.title('Total return calculator')
 col1, col2, col3 = st.columns(3)
-ticker = col1.text_input("Ticker", value='MSFT')
+ticker = col1.text_input("Ticker", value='MSFT').strip().upper()
 period = col2.selectbox("Period", options=[
         '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'
     ],
@@ -30,13 +33,23 @@ period = col2.selectbox("Period", options=[
 index = col3.selectbox(label='Index', options=[None, 'SPY', 'QQQ'])
 
 if ticker:
-    history = load_ticker_return(ticker, period)
+    try:
+        with st.spinner(f'Loading {ticker}...'):
+            history = load_ticker_return(ticker, period)
+            if index:
+                history_index = load_ticker_return(index, period)
+    except YFRateLimitError:
+        st.error('Yahoo Finance is rate limiting requests right now. Please try again in a few minutes.')
+        st.stop()
+    except (ValueError, IndexError, KeyError):
+        st.error(f'Could not load {ticker}: unknown ticker, or no data over {period}.')
+        st.stop()
 
     if index:
-        history_index = load_ticker_return(index, period)
-        history_index = history_index[['TotalReturn', 'TotalDrawdown']]
-        history_index.columns = ['Index'+col for col in history_index.columns]
-        history = pd.concat([history, history_index], axis=1)
+        # Align on dates, the two histories may not cover the same days
+        history_index = history_index[['Date', 'TotalReturn', 'TotalDrawdown']]
+        history_index.columns = ['Date', 'IndexTotalReturn', 'IndexTotalDrawdown']
+        history = pd.merge(history, history_index, on='Date', how='left')
 
     n_years = (history.iloc[-1].Date - history.iloc[0].Date) / datetime.timedelta(365.2425)
 
@@ -49,9 +62,12 @@ if ticker:
         label=f"{period} total return",
         value=f"{history.iloc[-1].TotalReturn:+,.0%}"
     )
-    annualized_return = (1 + history.iloc[-1].TotalReturn) ** (1 / n_years) - 1
+    if n_years > 0:
+        annualized_return = (1 + history.iloc[-1].TotalReturn) ** (1 / n_years) - 1
+    else:
+        annualized_return = history.iloc[-1].TotalReturn
     col3.metric(
-        label='Annulized total return',
+        label='Annualized total return',
         value=f"{annualized_return:.1%}"
     )
     col4.metric(
@@ -68,10 +84,10 @@ if ticker:
     )
 
     # Selection for legend
-    selection = alt.selection_multi(fields=['return_type'], bind='legend')
+    selection = alt.selection_point(fields=['return_type'], bind='legend')
     # Create a selection that chooses the nearest point & selects based on x-value
-    nearest = alt.selection(type='single', nearest=True, on='mouseover',
-                            fields=['Date'], empty='none')
+    nearest = alt.selection_point(nearest=True, on='mouseover',
+                            fields=['Date'], empty=False)
 
     # Draw lines
     chart = alt.Chart(returns).mark_line().encode(
@@ -95,8 +111,8 @@ if ticker:
             title='Return Type:',
             scale=alt.Scale(
                 range=[
-                    st.secrets["theme"]['primaryColor'],
-                    st.secrets["theme"]['secondaryColor'],
+                    BLUE,
+                    ORANGE,
                     'white'
                 ],
                 domain=[
@@ -118,12 +134,11 @@ if ticker:
     selectors = alt.Chart(returns).mark_point().encode(
         x='Date:T',
         opacity=alt.value(0),
-    ).add_selection(
+    ).add_params(
         nearest
     )
 
     # Draw text labels near the points, and highlight based on selection
-    alt.Chart().mark_text()
     text = chart.mark_text(align='left', dx=5, dy=-15, filled=True).encode(
         text=alt.condition(nearest, 'return_percentage:Q', alt.value(''), format='.0%')
     )
@@ -139,7 +154,8 @@ if ticker:
     st.altair_chart(alt.layer(
             chart, selectors, rules, text
         ),
-        use_container_width=True
+        width="stretch",
+        theme=None
     )
 
     col1, col2 = st.columns(2)
@@ -148,7 +164,7 @@ if ticker:
         value=f"{history.TotalDrawdown.min():+,.0%}"
     )
     col2.metric(
-        label=f"Current drawdown",
+        label="Current drawdown",
         value=f"{history.iloc[-1].TotalDrawdown:+,.0%}"
     )
 
@@ -160,7 +176,7 @@ if ticker:
         value_name='drawdown_percentage'
     )
 
-    selection = alt.selection_multi(fields=['drawdown_type'], bind='legend')
+    selection = alt.selection_point(fields=['drawdown_type'], bind='legend')
     chart = alt.Chart(drawdown).mark_line().encode(
         x=alt.X(
             'Date:T',
@@ -174,7 +190,7 @@ if ticker:
         ),
         y=alt.Y(
             'drawdown_percentage:Q',
-            title='Return', 
+            title='Return',
             axis=alt.Axis(format='%'),
         ),
         color=alt.Color(
@@ -182,8 +198,8 @@ if ticker:
             title='Drawdown Type:',
             scale=alt.Scale(
                 range=[
-                    st.secrets["theme"]['primaryColor'],
-                    st.secrets["theme"]['secondaryColor'],
+                    BLUE,
+                    ORANGE,
                     'white'
                 ],
                 domain=[
@@ -200,9 +216,9 @@ if ticker:
             alt.Tooltip('drawdown_type', title='Type')
         ],
         opacity=alt.condition(selection, alt.value(1), alt.value(0.15))
-    ).add_selection(
+    ).add_params(
         selection
     )
     chart = chart.properties(height=400)
 
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch", theme=None)

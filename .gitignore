@@ -1,6 +1,4 @@
-etf/*
-data/*
-etf_csv/*
-etf_xls/*
+.venv/
+__pycache__/
 .ipynb_checkpoints
-**/.streamlit
+.streamlit/secrets.toml

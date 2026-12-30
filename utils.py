@@ -3,46 +3,28 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import altair as alt
-import seaborn as sns
 import datetime
+
+# Colors of the app, also used by the Total Return page
+BLUE = "#3B97F3"
+ORANGE = "#F27716"
+
+# Yield percentile bands, expensive (red) to cheap (blue).
+# This is the seaborn "vlag_r" palette, inlined to drop the dependency.
+PALETTE = [
+    "#b95b5a", "#c87e7b", "#d7a09d", "#e6c5c3", "#f7eae8",
+    "#efeef1", "#cad0dd", "#a3b4cd", "#7e9ac2", "#5782bc",
+]
 
 def load_css():
     return st.markdown(
         """
         <style>
-        div[data-testid="metric-container"] {
+        div[data-testid="stMetric"] {
         background-color: rgba(59, 151, 243, 0.05);
         border: 1px solid rgba(59, 151, 243, 0.25);
         padding: 5% 5% 5% 10%;
         border-radius: 5px;
-        }
-        div[data-testid="metric-container"] > div[style*="color: rgb(9, 171, 59);"] {
-           overflow-wrap: break-word;
-           white-space: break-spaces;
-            color: #3B97F3 !important;
-        }
-        div[data-testid="metric-container"] > div[style*="color: rgb(255, 43, 43);"] {
-           overflow-wrap: break-word;
-           white-space: break-spaces;
-            color: #F27716 !important;
-        }
-        div[data-baseweb="tab-list"] > button[data-baseweb="tab"] {
-           overflow-wrap: break-word;
-           white-space: break-spaces;
-            color: white !important;
-        }
-        div[data-baseweb="tab-list"] > div[data-baseweb="tab-highlight"] {
-           overflow-wrap: break-word;
-           white-space: break-spaces;
-           background-color: #3B97F3 !important;
-        }
-        # div[class*="stSelectbox"] > div[aria-expanded="trus"] > div {
-        #    overflow-wrap: break-word;
-        #    white-space: break-spaces;
-        #    background-color: #3B97F3 !important;
-        # }
-        .st-dr{
-            border-color: #3B97F3
         }
         </style>
         """,
@@ -51,7 +33,6 @@ def load_css():
 
 def streamlit_theme():
     font = "Lato"
-    primary_color = "#FAFAFA"
     font_color = "#FAFAFA"
     grey_color = "#49494a"
     label_color = "#787878"
@@ -85,14 +66,10 @@ def streamlit_theme():
             },
             "axisY": {
                 "orient": "left",
-                # "titleX": -1200,
                 "titleY": -5,
                 "titleX": -35,
                 "titleAngle": 0,
                 "titleAlign": "left",
-                # "position": 10
-                # "offset": 10,
-                # "labelOffset": 10
                 "labelPadding": 5
             },
             "header": {
@@ -126,10 +103,10 @@ def streamlit_theme():
     }
     return config
 
-alt.themes.register("test", streamlit_theme)
-alt.themes.enable("test")
+alt.theme.register("finance_tools", enable=True)(streamlit_theme)
 alt.data_transformers.disable_max_rows()
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_ticker_data(ticker: str, period: str) -> pd.DataFrame:
     """
     Returns stock history from a ticker and a period.
@@ -154,7 +131,8 @@ def process_dividend_history(history: pd.DataFrame) -> pd.DataFrame:
     # Get df with dividend distributions
     dividends = history.loc[history.Dividends > 0, 'Dividends'].to_frame()
 
-    dividends['Month'] = dividends.index.to_period('1M')
+    # Keep one distribution per month
+    dividends['Month'] = dividends.index.tz_localize(None).to_period('M')
     dividends = (dividends
         .reset_index()
         .groupby('Month', as_index=False)
@@ -163,9 +141,11 @@ def process_dividend_history(history: pd.DataFrame) -> pd.DataFrame:
         .drop(columns=['Month'])
     )
 
+    if len(dividends) < 4:
+        raise ValueError('Not enough dividend history')
+
     # Count distributions per year
     yearly_distributions = dividends.groupby(dividends.index.year).Dividends.count()
-
     # First and current year do not have all distributions, use next and previous year's numbers
     yearly_distributions.iloc[0] = yearly_distributions.iloc[1]
     yearly_distributions.iloc[-1] = yearly_distributions.iloc[-2]
@@ -183,31 +163,35 @@ def process_dividend_history(history: pd.DataFrame) -> pd.DataFrame:
         .rolling(5, center=True)
         .median()
     )
-    # ).bfill().ffill()
     dividends['SmoothedDividends'] = dividends.SmoothedDividends.combine_first(dividends.Dividends)
-    # dividends['YearlyDividends'] = dividends.SmoothedDividends * dividends.AnnualDividendCount
 
-    dividends['YearlyDividends']= np.where(
-        dividends.AnnualDividendCount <= 3, 
+    dividends['YearlyDividends'] = np.where(
+        dividends.AnnualDividendCount <= 3,
         dividends.index.year.map(dividends.groupby(dividends.index.year).Dividends.sum()),
         dividends.SmoothedDividends * dividends.AnnualDividendCount
     )
 
     # Get at least one full year
-    #dividends = dividends.loc[dividends.index > dividends.index[0] + datetime.timedelta(days=365)]
+    dividends = dividends.loc[dividends.index > dividends.index[0] + datetime.timedelta(days=365)]
+    if len(dividends) == 0:
+        raise ValueError('Not enough dividend history')
 
     # Growth in dividends since beginning of timeframe
     dividends['DivGrowth'] = dividends['YearlyDividends'] / dividends['YearlyDividends'].iloc[0] - 1
     dividends = dividends.reset_index()
-    
+
     return dividends
 
 def generate_dividend_chart(ticker, period, currency_symbol='$'):
-    # Load historical data
-    history = load_ticker_data(
-        ticker=ticker,
-        period=f"{int(period.split('y')[0])}y" if 'y' in period else period
-    )
+    # Fetch one extra year, the first year of dividends is dropped
+    # in process_dividend_history, so the chart covers the full period
+    if period.endswith('y'):
+        fetch_period = f"{int(period[:-1]) + 1}y"
+    else:
+        fetch_period = period
+    history = load_ticker_data(ticker=ticker, period=fetch_period)
+    if history.empty:
+        raise ValueError(f'No data for ticker {ticker}')
 
     dividends = process_dividend_history(history)
 
@@ -226,20 +210,35 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
     df = df.loc[index_first_dividend:]
 
     # Drop where dividends is null
-    df = df[df.YearlyDividends.notna()]
-    # Calculate dividend yield base on TTM distributions
+    df = df[df.YearlyDividends.notna()].copy()
+    # Calculate dividend yield based on TTM distributions
     df['DividendYield'] = df.YearlyDividends / df.Close
+
+    # Ignore token-dividend initiation years: a near-zero yield at the
+    # start (UnitedHealth paid 3 cents a year until 2010) makes the
+    # lowest-yield bound explode and squeezes every band. Drop the
+    # leading stretch paying under 5% of today's yearly dividend, at
+    # most 5 years of it, and always keep at least 10.
+    below_token_yield = df.YearlyDividends < .05 * df.YearlyDividends.iloc[-1]
+    if below_token_yield.iloc[0] and not below_token_yield.all():
+        first_real_dividend = below_token_yield.values.argmin()
+        trimmed_years = (df.Date.iloc[first_real_dividend] - df.Date.min()).days / 365
+        if trimmed_years > 5:
+            first_real_dividend = (df.Date >= df.Date.min() + pd.Timedelta(days=5 * 365)).values.argmax()
+        remaining_years = (df.Date.max() - df.Date.iloc[first_real_dividend]).days / 365
+        if remaining_years >= 10:
+            df = df.iloc[first_real_dividend:]
 
     # Calculate quantiles of dividend yield
     quantiles = df.DividendYield.quantile(q=np.arange(0, 1.1, .1))
     yield_df = pd.DataFrame(df.YearlyDividends.to_numpy()[:, None] / quantiles.to_numpy(), index=df.Date)
-    yield_df.columns = [f"{decile * 10}%" for decile in yield_df.columns[::-1]]
+    yield_df.columns = [f"{decile * 10:.0f}%" for decile in yield_df.columns[::-1]]
     yield_df = yield_df.reset_index()
 
     # Set locale options
     if currency_symbol in ['€', 'CHF']:
         alt.renderers.set_embed_options(
-            formatLocale={ 
+            formatLocale={
                 'currency': ['', f'\u00a0{currency_symbol}']
             }
         )
@@ -250,18 +249,16 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
             }
         )
 
-    # Create color palette and scale for legend
-    palette = sns.color_palette("vlag_r", len(quantiles)-1).as_hex()
-    scale = alt.Scale(domain=yield_df.columns[1:-1].tolist(), range=palette)
-
+    # Create color scale for the bands, expensive to cheap
+    scale = alt.Scale(domain=yield_df.columns[1:-1].tolist(), range=PALETTE)
 
     upside_downside = df.DividendYield.iloc[-1] / df.DividendYield.quantile(q=0.5)
-    if upside_downside > 1: 
+    if upside_downside > 1:
         upside_downside_str = f'{upside_downside - 1: .0%} upside to median yield (~{currency_symbol}{upside_downside * df.Close.iloc[-1]:.0f}).'
     else:
         upside_downside_str = f'{upside_downside - 1: .0%} downside to median yield (~{currency_symbol}{upside_downside * df.Close.iloc[-1]:.0f}).'
 
-    # Create layers for chart
+    # Create layers for chart, one per yield decile band
     def make_layer(yield_df, col1, col2):
         return alt.Chart(yield_df.assign(color=col1)).mark_area().encode(
             x=alt.X(
@@ -269,7 +266,6 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
                 title='',
                 axis=alt.Axis(format='%Y', tickCount='year')
             ),
-        ).encode(
             y=alt.Y(
                 f"{col1}:Q",
                 title=f'Price: {upside_downside_str}',
@@ -280,23 +276,17 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
                 f"{col2}:Q",
             ),
             color=alt.Color(
-                f"color:N",
+                "color:N",
                 title='Yield percentile',
                 scale=scale,
                 legend=None,
-                # legend=alt.Legend(
-                #     legendX=465,
-                #     legendY=-25,
-                #     orient='none',
-                #     direction='horizontal',
-                # )
             ),
             opacity=alt.value(0.75),
             tooltip=alt.value(None)
         )
 
-    layers=[]
-    for col1, col2 in zip(yield_df.columns[1:-1], yield_df.columns[2:]):
+    layers = []
+    for col1, col2 in zip(yield_df.columns[1:], yield_df.columns[2:]):
         layers.append(make_layer(yield_df, col1, col2))
 
     price = alt.Chart(df).mark_line(color="white").encode(
@@ -342,12 +332,11 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
         color='white',
         strokeDash=[16, 16],
         strokeWidth=.5
-        # opacity=.5,
     ).encode(
         x=alt.X(),
         y='median(DividendYield):Q'
     )
-     
+
     yield_text = price_text.encode(
         y=alt.Y('DividendYield:Q', scale=alt.Scale(zero=False)),
         text=alt.Text('DividendYield:Q', format='.1%')
@@ -377,48 +366,25 @@ def generate_dividend_chart(ticker, period, currency_symbol='$'):
         text=alt.Text('Drawdown:Q', format='.0%')
     )
 
-    percentile = int((1 - df.DividendYield.rank(pct=True).iloc[-1]) * 100)
-    def format_percentile(percentile):
-        if (4 <= percentile <= 20) or (percentile % 10 not in [1, 2, 3]):
-            return str(percentile) + 'th'
-        if percentile % 10 == 1:
-            return str(percentile) + 'st'
-        if percentile % 10 == 2:
-            return str(percentile) + 'nd'
-        if percentile % 10 == 3:
-            return str(percentile) + 'rd'
-            
-    percentile_string = format_percentile(percentile)
-
     price_chart = alt.layer(*layers).properties(
         width=1200,
         height=400,
-        # title=f"""{ticker} {period} Chart • Price: ${
-        #             df.iloc[-1].Close:.2f} • Yield: {
-        #             df.iloc[-1].DividendYield:.2%} ({
-        #             percentile_string} percentile) • Drawdown: {
-        #                 df.Drawdown.iloc[-1]:.0%}""",
     )
-    yield_chart = yield_chart.properties(
+    yield_chart = (yield_chart + yield_text + median_yield).properties(
         width=1200,
         height=300
     )
-    drawdown_chart = drawdown_chart.properties(
+    drawdown_chart = (drawdown_chart + drawdown_text).properties(
         width=1200,
         height=300
     )
 
-    chart = alt.vconcat(
-        price_chart,
-        (yield_chart + yield_text + median_yield),
-        (drawdown_chart + drawdown_text),
-        spacing=0
-    )
-    chart = chart.properties(
-        title=f"""Ticker: {ticker}  •  Period: {df.Date.dt.year.max() - df.Date.dt.year.min() + 1}y"""
-    )
-    chart = chart.configure(
-        font='Lato'
-    )
-    
-    return price_chart, yield_chart, drawdown_chart
+    # Headline numbers for the page, same definitions as the charts
+    stats = {
+        'price': df.Close.iloc[-1],
+        'yield': df.DividendYield.iloc[-1],
+        'percentile': min(99, max(1, round((df.DividendYield < df.DividendYield.iloc[-1]).mean() * 100))),
+        'to_median': upside_downside - 1,
+    }
+
+    return price_chart, yield_chart, drawdown_chart, stats
