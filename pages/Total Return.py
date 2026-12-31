@@ -28,9 +28,6 @@ components.html(
     """,
     height=0,
 )
-st.markdown(
-    f'<meta http-equiv="refresh" content="2; url={url}">'
-    f'The Dividend Chart app has moved to '
-    f'[dividend-chart.streamlit.app]({url}).',
-    unsafe_allow_html=True,
-)
+st.title("Dividend Chart")
+st.write("This app has moved to dividend-chart.streamlit.app.")
+st.link_button("Open the new app", url, type="primary")
